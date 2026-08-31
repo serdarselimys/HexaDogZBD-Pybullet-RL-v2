@@ -1,0 +1,27 @@
+# =============================================================================
+# HexaDog ZBD RL (PyBullet) — Python dependencies
+# =============================================================================
+# Install with:   pip install -r requirements.txt
+#
+# GPU note: PyBullet runs the physics on CPU. A CUDA GPU only speeds up the
+# PPO neural-network update. The line below installs a CPU/GPU-agnostic torch
+# from PyPI. For a CUDA build, install torch separately from
+# https://pytorch.org/get-started/locally/ BEFORE running this file.
+# =============================================================================
+
+# --- Physics simulator ---
+pybullet>=3.2.5               # simulator + built-in GUI window
+
+# --- Reinforcement learning ---
+stable-baselines3>=2.3.0      # PPO trainer used by Pybullet_RL.py
+gymnasium>=0.29.1             # Spaces / vec-env API
+torch>=2.1                    # SB3 backend (see GPU note above)
+
+# --- Numerical / data ---
+numpy>=1.24
+pandas>=2.0                   # reads merged_gaits.csv gait tables
+
+# --- Training UX ---
+tensorboard>=2.14             # view curves written to ramp_mount_joystick_ckpt/tensorboard
+tqdm>=4.66                    # PPO.learn(progress_bar=True)
+rich>=13.0                    # required by SB3's progress bar
