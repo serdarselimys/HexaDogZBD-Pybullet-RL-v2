@@ -1,3 +1,4 @@
+![Screenshot](ScreenShot2.jpg)
 # HexaDog ZBD — PyBullet Reinforcement Learning (v2)
 
 Training and playback scripts for teaching a six-legged **HexaDog ZBD** robot to
