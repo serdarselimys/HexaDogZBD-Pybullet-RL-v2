@@ -19,7 +19,7 @@ RAMP_HALF_EXTENTS = _trainer.RAMP_HALF_EXTENTS
 # =================================================================
 # CONFIG
 # =================================================================
-RAMP_INCLINES_DEG = [6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0]   # rungs, easiest to hardest
+RAMP_INCLINES_DEG = [6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0]   # ramps, easiest to hardest
 
 ##  
 
