@@ -136,52 +136,20 @@ os.makedirs(CKPT_DIR, exist_ok=True)
 
 
 # Set the REAL number of environment timesteps you want between saves here;
-# train() converts it to the correct save_freq using the actual total_envs
-# count for your USE_GUI setting.
 CHECKPOINT_SAVE_EVERY_TIMESTEPS = 5_000
 
-# Set this to a checkpoint .zip path to continue training from it (e.g. to
-# densify checkpoints over just the back half of a run without re-running
-# the early steps). Leave as None for a normal fresh run.
 RESUME_FROM_CHECKPOINT = None  # e.g. os.path.join(CKPT_DIR, "ppo_ramp_mount_5000000_steps.zip")
 
-# =================================================================
-# PPO STABILITY CONTROL (progress-aware, not a blind timestep schedule)
-#   Constant LR/clip-range let PPO keep taking full-size steps even once
-#   the policy is near-optimal (e.g. success rate > 80%). Near a good
-#   solution, advantage estimates get noisier (most of the batch sits
-#   right at the fall/succeed boundary), so a full step can knock the
-#   policy off a good behavior -> oscillation, then slow decay as it
-#   never quite recovers.
-#
-#   Rather than decaying LR/clip-range as a fixed function of elapsed
-#   timesteps (which has no idea whether training is 100 steps from
-#   collapsing or still improving fine), AdaptiveLRCallback below reads
-#   two live signals after every rollout and only cuts LR/clip-range when
-#   they say to:
-#     - approx_kl: PPO's own measured policy-update size. A spike well
-#       above target_kl means the last update was too aggressive -- cut
-#       immediately, regardless of where we are in training.
-#     - rolling mean episode reward (SB3's own ep_info_buffer): if it
-#       stops improving for `patience` rollouts in a row, the policy has
-#       plateaued (or is oscillating in place) -- cut to let it settle.
-#   Each cut is multiplicative with a cooldown so we don't over-react to
-#   a single noisy rollout, and both values floor out at *_FINAL so
-#   training never fully stalls.
-# =================================================================
+
+
 LR_INITIAL   = 3e-4
-LR_FINAL     = 3e-5     # raised from 5e-6 -- that floor was low enough to
-                         # effectively freeze learning once reached
+LR_FINAL     = 3e-5     
+                        
 CLIP_INITIAL = 0.20
-CLIP_FINAL   = 0.08     # raised from 0.05 for the same reason
-TARGET_KL    = 0.02     # per-epoch early-stop guard inside a single PPO update
+CLIP_FINAL   = 0.08     
+TARGET_KL    = 0.02    
 N_EPOCHS     = 5
 
-# Schedule for lr / clip_range. Matches the Isaac trainer's SCHEDULE_MODE.
-#   "linear"   -- decay LR_INITIAL -> LR_FINAL / CLIP_INITIAL -> CLIP_FINAL
-#                 over the run (this is what the Isaac script defaults to)
-#   "adaptive" -- the plateau/KL controller (this script's original behavior)
-#   "constant" -- hold at *_INITIAL
 SCHEDULE_MODE = "linear"
 
 ADAPTIVE_KL_SPIKE_MULT     = 2.0   # cut if approx_kl > this * TARGET_KL
@@ -190,15 +158,7 @@ ADAPTIVE_MIN_DELTA         = 0.5   # min mean-episode-reward gain to count as "i
 ADAPTIVE_FACTOR            = 0.6   # multiplicative cut applied to both lr and clip_range
 ADAPTIVE_COOLDOWN_ROLLOUTS = 5     # rollouts to wait after a cut before considering another
 
-# --- recovery side of the controller ---
-# Without this, any cut is permanent, and an early/over-cautious cut
-# silently caps how far training can ever go -- exactly what produced the
-# 82-83% plateau instead of the >90% the old (never-cutting) run reached
-# before it eventually oscillated. Recovery lets LR/clip climb back up
-# when it's demonstrably safe to: updates are small (well under
-# target_kl) AND the policy is still improving, i.e. there's slack being
-# left on the table. Recovery steps are smaller/slower than cuts
-# (asymmetric) so the controller stays cautious by default.
+
 ADAPTIVE_KL_LOW_MULT        = 0.5   # "safe to speed up" if approx_kl < this * TARGET_KL
 ADAPTIVE_RECOVER_PATIENCE   = 6     # consecutive safe+improving rollouts needed before recovering
 ADAPTIVE_RECOVER_FACTOR     = 1.25  # multiplicative increase applied on recovery
@@ -245,11 +205,6 @@ def _ramp_geometry(incline_deg, half_x=RAMP_HALF_EXTENTS[0], half_z=RAMP_HALF_EX
     return center_x, center_z
 
 
-# =================================================================
-# GAIT INTERPOLATION TABLES (precomputed once from the CSV, replaces
-# the per-frame pandas nearest-row lookup in the manual script with a
-# vectorizable np.interp; smooth interpolation instead of row-snapping)
-# =================================================================
 def _build_gait_tables(csv_path):
     df = pd.read_csv(csv_path, skipinitialspace=True)
     df.columns = df.columns.str.strip()
@@ -362,10 +317,6 @@ def solve_leg_ik_batch(tx, ty, tz, urdf_x_offset):
     return hip, thigh, knee
 
 
-# =================================================================
-# RAMP-AID / MANUAL-TILT MATH  (vectorized ports of manual_control.py,
-# with all IMU-driven automatic balance/leveling removed)
-# =================================================================
 def compute_ramp_aids_batch(ramp_assist_pitch, step_amplitude, step_h, reach_margin):
 
     active = np.abs(ramp_assist_pitch) >= RAMP_PITCH_DEADZONE
@@ -442,14 +393,6 @@ class VectorizedJoystickRampEnv:
         self.n = num_robots
         self.rng = np.random.default_rng(seed)
         self.gait_tables = _build_gait_tables(gaits_csv)
-        # When False (used only by ghost-trajectory recording), reaching
-        # "mounted" no longer force-ends and auto-resets the episode -- the
-        # rollout keeps running closed-loop for a bit longer so real,
-        # physically-simulated settle-in motion actually gets recorded,
-        # instead of the recording stopping the instant the CHEAP GEOMETRIC
-        # mount approximation below fires (which can be a beat or two before
-        # the real, physics-simulated foot has actually landed there).
-        # Training itself always uses the default (True) and is unaffected.
         self.terminate_on_mount = terminate_on_mount
 
         self.client_id = p.connect(p.GUI if gui else p.DIRECT)
@@ -461,11 +404,6 @@ class VectorizedJoystickRampEnv:
         if forced_incline_deg is None:
             self.ramp_incline_deg = self.rng.uniform(RAMP_INCLINE_MIN_DEG, RAMP_INCLINE_MAX_DEG, size=self.n)
         else:
-            # Ghost-trajectory recording / live showcase pins robots to
-            # specific inclines rather than the training-time random spread.
-            # Accepts either a single scalar (every robot gets the same
-            # incline) or a per-robot array (e.g. one lane per ramp rung in
-            # a live multi-lane showcase, each pinned to its own incline).
             incline_arr = np.asarray(forced_incline_deg, dtype=np.float64)
             if incline_arr.ndim == 0:
                 self.ramp_incline_deg = np.full(self.n, float(incline_arr))
@@ -474,17 +412,13 @@ class VectorizedJoystickRampEnv:
                     raise ValueError(
                         f"forced_incline_deg array length {incline_arr.shape[0]} != num_robots {self.n}")
                 self.ramp_incline_deg = incline_arr.copy()
-        # filled in per-robot below, once each robot's actual flat-section
-        # start x is known (depends on that robot's randomized incline)
+
         self.ramp_target_x = np.zeros(self.n)
 
         vis = p.createVisualShape(p.GEOM_BOX, halfExtents=RAMP_HALF_EXTENTS,
                                    rgbaColor=[0.5, 0.4, 0.3, 1], physicsClientId=self.client_id)
         col = p.createCollisionShape(p.GEOM_BOX, halfExtents=RAMP_HALF_EXTENTS, physicsClientId=self.client_id)
 
-        # flat landing section: same width/thickness as the ramp, its own
-        # length -- shape is incline-independent so it's built once and
-        # reused (re-positioned per robot) just like the ramp shapes above
         hx, hy, hz = RAMP_HALF_EXTENTS
         flat_half_extents = [FLAT_SECTION_LENGTH_M / 2.0, hy, hz]
         flat_vis = p.createVisualShape(p.GEOM_BOX, halfExtents=flat_half_extents,
@@ -521,9 +455,7 @@ class VectorizedJoystickRampEnv:
             p.changeDynamics(flat_id, -1, lateralFriction=1.0, physicsClientId=self.client_id)
             self.flat_ids.append(flat_id)
 
-            # success threshold = this robot's actual flat-section start x
-            # (varies per robot since incline, and therefore ramp length
-            # in x, is randomized)
+
             self.ramp_target_x[i] = top_far_world[0]
 
         self.joint_map = {}
@@ -547,9 +479,6 @@ class VectorizedJoystickRampEnv:
         self.joint_hi = np.array([self.joint_limits[f"{leg}{suf}"][1]
                                    for leg in LEG_ORDER for suf in ["3", "2", "1"]])
 
-        # real foot link ids (one per leg, LEG_ORDER) -- used for the actual
-        # physically-simulated "mounted" check below, instead of the
-        # commanded-gait-target approximation this used to rely on.
         self.foot_link_ids = _find_foot_link_ids(self.robots[0], self.joint_map, self.client_id)
 
         self._alloc_state()
@@ -560,7 +489,7 @@ class VectorizedJoystickRampEnv:
         n = self.n
         self.height_cmd = np.full(n, DEFAULT_HEIGHT)
         self.manual_pitch_trim = np.zeros(n)
-        self.ramp_assist_pitch = np.zeros(n)   # policy-accumulated, not IMU-derived
+        self.ramp_assist_pitch = np.zeros(n)  
         self.phase_accumulator = np.zeros(n)
         self.motion_blend = np.zeros(n)
         self.urdf_x_filtered = np.zeros(n)
@@ -571,10 +500,7 @@ class VectorizedJoystickRampEnv:
         self.t = np.zeros(n, dtype=np.int64)
         self.ep_ret = np.zeros(n)
         self.ep_len = np.zeros(n, dtype=np.int64)
-        # sticky per-foot "has this foot ever been on the flat section this
-        # episode" flags -- NOT reset every step, only on episode reset, so
-        # a foot that already crossed onto the flat section still counts
-        # even while a later gait cycle briefly swings it back
+
         self.foot_ever_on_flat = np.zeros((n, 6), dtype=bool)
         self._terminal_snapshot = {}
 
@@ -606,7 +532,7 @@ class VectorizedJoystickRampEnv:
         self.urdf_x_filtered[idx] = 0.0
         self.current_body_height[idx] = DEFAULT_HEIGHT
         self.prev_action[idx] = 0.0
-        self.prev_joint_vel[idx] = 0.0   # NEW: avoid a bogus accel spike right after reset
+        self.prev_joint_vel[idx] = 0.0  
         self.best_x[idx] = 0.0
         self.t[idx] = 0
         self.ep_ret[idx] = 0.0
@@ -851,12 +777,7 @@ class VectorizedJoystickRampEnv:
          joint_pos, joint_vel) = self._read_state_batch()
         self._last_state = (rolls, pitches, yaws, roll_rates, pitch_rates, heights, xpos, ypos, lin_vx)
 
-        # Real, physically-simulated foot positions (forward kinematics on
-        # the actual link) -- NOT the commanded gait targets. The old
-        # geometric approximation here could report a foot as "on the flat
-        # section" a step or two before the real, physics-simulated foot
-        # (subject to contact compliance, slip, momentum) actually got
-        # there, which made "mounted" fire slightly early.
+
         foot_world_x = self._read_foot_world_x_batch()   # (n, 6)
 
         joint_accel = (joint_vel - self.prev_joint_vel) / DT_CTRL
@@ -868,11 +789,7 @@ class VectorizedJoystickRampEnv:
 
         fell = (np.abs(rolls) > FALL_ROLL_LIMIT) | (np.abs(pitches) > FALL_PITCH_LIMIT) | (heights < FALL_HEIGHT_MIN)
 
-        # "mounted" requires the robot to be FULLY standing on the flat
-        # section: every foot must have been on the flat section at least
-        # once this episode (sticky -- doesn't un-set if a later gait cycle
-        # swings a foot back briefly, since it genuinely already got there),
-        # using each foot's REAL simulated position, not a commanded target.
+
         foot_crossed_now = foot_world_x >= (self.ramp_target_x[:, None] + MOUNT_FOOT_MARGIN)
         self.foot_ever_on_flat |= foot_crossed_now
         all_feet_on_flat = np.all(self.foot_ever_on_flat, axis=1)
@@ -899,10 +816,7 @@ class VectorizedJoystickRampEnv:
         reward = (ALIVE_BONUS + progress_term + milestone_term + height_term + roll_term + yaw_term
                   + lateral_term + rollrate_term + pitchrate_term + effort_term + action_delta_term
                   + joint_vel_term + joint_accel_term + fall_term + success_term)
-        # mounted still earns its reward bonus above either way -- only
-        # whether it force-ends/auto-resets the episode is gated, so
-        # training's own behavior (terminate_on_mount=True, the default)
-        # is completely unchanged.
+
         done = fell | timed_out | (mounted if self.terminate_on_mount else np.zeros_like(mounted))
 
         self.ep_ret += reward
@@ -923,8 +837,7 @@ class VectorizedJoystickRampEnv:
             info[idx]["episode"] = {"r": float(self.ep_ret[idx]), "l": int(self.ep_len[idx])}
             info[idx]["fell"] = bool(fell[idx])
             info[idx]["mounted"] = bool(mounted[idx])
-            # diagnostics: how far the robot actually got vs. how far it needed to
-            # go, to distinguish an episode-length problem from a policy problem
+
             info[idx]["final_x"] = float(xpos[idx])
             info[idx]["dist_remaining"] = float(self.ramp_target_x[idx] - xpos[idx])
             info[idx]["reached_ramp_target"] = bool(xpos[idx] >= self.ramp_target_x[idx])
@@ -1121,11 +1034,7 @@ class MountMetricsCallback(BaseCallback):
             self.logger.record("mount/success_rate", float(np.mean(self._mounted[-200:])))
             self.logger.record("mount/fall_rate", float(np.mean(self._fell[-200:])))
         if self._final_x:
-            # if this stays consistently near 0 (i.e. avg_final_x plateaus well short
-            # of dist_remaining==0), episode length is not the bottleneck and the
-            # gait/reward shaping is; if reached_ramp_target_frac climbs toward 1
-            # while success_rate stays at 0, the episode is ending (falling/timing
-            # out) just as robots arrive -- i.e. still not enough time to fully mount
+
             self.logger.record("mount/avg_final_x", float(np.mean(self._final_x[-200:])))
             self.logger.record("mount/avg_dist_remaining", float(np.mean(self._dist_remaining[-200:])))
             self.logger.record("mount/reached_ramp_target_frac", float(np.mean(self._reached_ramp_target[-200:])))
@@ -1140,26 +1049,7 @@ class MountMetricsCallback(BaseCallback):
 
 
 class AdaptiveLRCallback(BaseCallback):
-    """Progress-aware, bidirectional replacement for a fixed LR/clip-range
-    schedule.
 
-    After every rollout (i.e. every PPO update), checks:
-      1. approx_kl (SB3 logs this as "train/approx_kl" during .train()) --
-         a spike means the update that just happened was too large; a
-         value well under target_kl means there's unused headroom.
-      2. rolling mean episode reward from model.ep_info_buffer -- SB3
-         maintains this automatically (default: last 100 episodes) as
-         part of any PPO run, so no extra bookkeeping is required.
-
-    Cuts (lr/clip *= factor) trigger on a KL spike or a reward plateau.
-    Recoveries (lr/clip *= recover_factor) trigger when approx_kl has
-    stayed comfortably low AND reward is still improving for several
-    rollouts in a row -- i.e. training is demonstrably leaving speed on
-    the table. Recovery steps are smaller and have a shorter cooldown
-    than cuts, so the controller defaults to caution but doesn't get
-    permanently stuck at the floor from an early, overly conservative
-    cut. Both values are still bounded by [*_min, *_INITIAL].
-    """
     def __init__(self, adaptive_lr, adaptive_clip, lr_min=LR_FINAL, clip_min=CLIP_FINAL,
                  lr_max=LR_INITIAL, clip_max=CLIP_INITIAL,
                  patience=ADAPTIVE_PATIENCE_ROLLOUTS, factor=ADAPTIVE_FACTOR,
@@ -1285,15 +1175,7 @@ def train():
     vec_env = MultiRobotSubprocVecEnv(num_workers, robots_per_env, gui=USE_GUI)
     vec_env = VecNormalize(vec_env, norm_obs=True, norm_reward=False, clip_obs=20.0)
 
-    # The schedule objects handed to PPO as its learning_rate / clip_range.
-    #   - SCHEDULE_MODE == "linear": LinearScheduleValue, decayed by SB3's
-    #     progress_remaining each PPO update (matches the Isaac trainer default).
-    #   - SCHEDULE_MODE == "adaptive" / "constant" (and on resume): the mutable
-    #     AdaptiveScheduleValue, driven either by AdaptiveLRCallback (adaptive)
-    #     or held constant. On resume the policy is already well-trained, so
-    #     starting at LR_INITIAL risks an immediate KL spike -- start from a
-    #     conservative geometric-mean midpoint instead and let the adaptive
-    #     controller re-adapt from there.
+
     if RESUME_FROM_CHECKPOINT:
         resume_start_lr = math.sqrt(LR_INITIAL * LR_FINAL)
         resume_start_clip = math.sqrt(CLIP_INITIAL * CLIP_FINAL)
@@ -1307,11 +1189,7 @@ def train():
         adaptive_clip = AdaptiveScheduleValue(CLIP_INITIAL)
 
     if RESUME_FROM_CHECKPOINT:
-        # NOTE: PPO.load restores the optimizer state and hyperparameters that
-        # were saved with the checkpoint. custom_objects overrides learning_rate /
-        # clip_range / target_kl / n_epochs on load so a resumed run picks up
-        # the adaptive controller instead of continuing whatever schedule (or
-        # constant value) was baked into the old checkpoint.
+
         custom_objects = {
             "learning_rate": adaptive_lr,
             "clip_range": adaptive_clip,
@@ -1345,9 +1223,7 @@ def train():
     checkpoint_cb = CheckpointCallback(save_freq=checkpoint_save_freq, save_path=CKPT_DIR,
                                         name_prefix="ppo_ramp_mount")
     metrics_cb = MountMetricsCallback()
-    # In adaptive mode (or on resume), the controller both drives and logs
-    # lr/clip. In linear/constant mode the schedule drives itself via SB3's
-    # progress_remaining, and ScheduleLogCallback just logs the value.
+
     if RESUME_FROM_CHECKPOINT or SCHEDULE_MODE == "adaptive":
         schedule_cb = AdaptiveLRCallback(adaptive_lr, adaptive_clip)
     else:
